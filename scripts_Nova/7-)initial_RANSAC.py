@@ -3,14 +3,12 @@
 import pycc
 import cccorelib
 import numpy as np
-import dendromatics as dm
 from sklearn.linear_model import RANSACRegressor
-#from utilities import cell_grid, customPCA
 
 """
 Objetivo:
-        Filtrar los puntos que se ubican a 3cm del mejor ajuste RANSAC por m^2, para obtener los puntos de carril
-        asignar a cada punto filtrado la pendiente de la recta de regresion como direccion
+        -Filtrar los puntos que se ubican a 3cm del mejor ajuste RANSAC por m^2, para obtener los puntos de carril
+        -asignar a cada punto filtrado la pendiente de la recta de regresion como direccion
 Proceso:
         1-)Cargamos los datos como ndarray(x,y,z) desde cloudcompare
 

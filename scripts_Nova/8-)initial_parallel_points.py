@@ -10,10 +10,6 @@ from sklearn.neighbors import KDTree
 Objetivo:
         Filtrar los puntos que son paralelos entre sí
 Proceso:
-        1-)Cargamos los datos como ndarray(x,y,z) desde cloudcompare
-
-        2-)
-
 Resultado:
 
 """
@@ -46,34 +42,17 @@ def main():
     parallel_count=0
     for i in range(xyz.shape[0]):
         point = xyz[i]
-        neighbors_idx = tree.query_radius(point[:2].reshape(1,-1), r=3)
+        neighbors_idx = tree.query_radius(point[:2].reshape(1,-1), r=3)[0]
+        near_points = xyz[neighbors_idx]
+        x = near_points[:,0]
+        y = near_points[:,1]
+        z = near_points[:,2]
+        direction = near_points[:,3]
+        pc = pycc.ccPointCloud(x, y, z)
+        pc.addScalarField("direction", direction)
+        pc.setCurrentDisplayedScalarField(pc.getScalarFieldIndexByName("direction"))
+        cc.addToDB(pc)
 
-        #chequear el numero de vecinos
-        if len(neighbors_idx) < 2:
-            continue
-
-        for j in neighbors_idx:
-            if j != i:
-                if np.abs(slopes[i] - slopes[j]) < 0.1:
-                    parallel_count += 1
-            print('i: ',i ,' j: ', j)
-            print(np.abs(slopes[i] - slopes[j]))
-            print(parallel_count)
-'''
-            #x = split[:,0]
-            #y = split[:,1]
-            #z = split[:,2]
-            #direction = split[:,3]
-            #pc = pycc.ccPointCloud(x, y, z)
-            #pc.addScalarField("direction", direction)
-            #pc.setCurrentDisplayedScalarField(pc.getScalarFieldIndexByName("direction"))
-            #cc.addToDB(pc)
-
-#3-)
-
-    #cc.addToDB()
-
-'''
 if __name__=="__main__":
     main()
     print("PROCESO FINALIZADO ")
