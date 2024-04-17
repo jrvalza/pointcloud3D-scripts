@@ -4,13 +4,18 @@ import pycc
 import cccorelib
 import numpy as np
 from sklearn.neighbors import KDTree
-#from utilities import cell_grid, customPCA
+from sklearn.cluster import DBSCAN
+
 
 """
 Objetivo:
-        Filtrar los puntos que son paralelos entre sí
+        Filtrar los puntos que son paralelos entre sí por vecindarios de 1.7m (ancho de via + 0.1m)
 Proceso:
+        1-) carga de la nube de puntos desde cloudcompare
+        2-) kdtree y selección de puntos cuyos vecindarios son paralelos en un 80% como mínimo
+
 Resultado:
+        No se consigue filtrar totalmente los puntos de carril. Buscar otras alternativas como la transformada de hough
 
 """
 
@@ -36,22 +41,25 @@ def main():
 
 #2-)
     # Crear KDTree
-    slopes = xyz[:, 3]
-    tree = KDTree(xyz[:, :2], leaf_size=2)
+    tree = KDTree(xyz[:, :2], leaf_size=50)
 
-    parallel_count=0
+    pto = pycc.ccPointCloud()
+    pto.setName("PUNTO")
     for i in range(xyz.shape[0]):
+        #if i ==80000:
         point = xyz[i]
-        neighbors_idx = tree.query_radius(point[:2].reshape(1,-1), r=3)[0]
+        neighbors_idx = tree.query_radius(point[:2].reshape(1,-1), r=1.6 + 0.1)[0]
         near_points = xyz[neighbors_idx]
-        x = near_points[:,0]
-        y = near_points[:,1]
-        z = near_points[:,2]
-        direction = near_points[:,3]
-        pc = pycc.ccPointCloud(x, y, z)
-        pc.addScalarField("direction", direction)
-        pc.setCurrentDisplayedScalarField(pc.getScalarFieldIndexByName("direction"))
-        cc.addToDB(pc)
+        near_points_direction = near_points[:,3]
+
+        umbral_de_similitud = 0.001  # Ajusta este umbral según sea necesario
+        direcciones_similares = np.abs(near_points_direction - point[3]) < umbral_de_similitud
+        porcentaje = np.count_nonzero(direcciones_similares) / near_points.shape[0] * 100
+
+        if porcentaje > 80.0:
+            print("Porcentaje de puntos cercanos con dirección similar:", porcentaje)
+            pto.addPoint(cccorelib.CCVector3(point[0], point[1], point[2]))
+    cc.addToDB(pto)
 
 if __name__=="__main__":
     main()

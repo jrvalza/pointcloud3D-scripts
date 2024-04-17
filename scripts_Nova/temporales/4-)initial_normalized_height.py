@@ -20,20 +20,22 @@ Resultado:
 
 
 def main():
-    cc = pycc.GetInstance() # pycc.ccPythonInstance object
+    #Para interactuar con los datos seleccionados en CloudCompare, devuelve un objeto pycc.ccPythonInstance()
+    cc = pycc.GetInstance()
 #1-)
-#CloudCompare point cloud to ndarray
-    entities = cc.getSelectedEntities() #ccPointCloud objects list
+#de CloudCompare a objeto ccPointCloud
+    entities = cc.getSelectedEntities() #Lista de objetos ccPointCloud
     if not entities or len(entities) > 1:
         raise RuntimeError("Please select one point cloud")
 
-    point_cloud = entities[0] #ccPointCloud object
+    point_cloud = entities[0] #primer objeto ccPointCloud
     if not isinstance(point_cloud, pycc.ccPointCloud):
         raise RuntimeError("Selected entity should be a point cloud")
 
-    xyz_CloudCompare = point_cloud.points() #Original point cloud (x y z) as numpy array not writeable
+    #de objeto ccPointCloud a ndarray(x y z) numpy
+    xyz_CloudCompare = point_cloud.points()
 
-    #copy from oribinal point cloud
+    #copia de la nube de puntos original
     xyz = xyz_CloudCompare.copy()
     xyz.flags.writeable = True #ndarray writeable
 
@@ -46,7 +48,6 @@ def main():
     dtm = dm.clean_cloth(cloth_nodes)
     #interpolacion de valores faltantes
     complete_dtm = dm.complete_dtm(dtm)
-
     #Normalización de alturas
     z0 = dm.normalize_heights(xyz, complete_dtm)
     xyz = np.append(xyz, np.expand_dims(z0, axis=1), 1)

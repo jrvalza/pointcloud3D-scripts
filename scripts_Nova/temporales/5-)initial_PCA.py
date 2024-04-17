@@ -3,7 +3,6 @@
 import pycc
 import cccorelib
 import numpy as np
-#from utilities import cell_grid, customPCA, merge
 
 """
 Objetivo:

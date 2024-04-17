@@ -16,22 +16,20 @@ Resultado:
 """
 
 def main():
-    cc = pycc.GetInstance() #Para interactuar con los datos cargados en CloudCompare, devuelve un objeto pycc.ccPythonInstance
-
+    #Para interactuar con los datos seleccionados en CloudCompare, devuelve un objeto pycc.ccPythonInstance()
+    cc = pycc.GetInstance()
 #1-)
 #de CloudCompare a objeto ccPointCloud
-
-    print('pyccObject',pycc.ccPointCloud())
     entities = cc.getSelectedEntities() #Lista de objetos ccPointCloud
 
     if not entities or len(entities) > 1:
         raise RuntimeError("Please select one point cloud")
 
-#2-)
-#Algunas propiedades y metodos de los objetos ccPointCloud
-    point_cloud = entities[0] #Objeto ccPointCloud
+    point_cloud = entities[0] # primer objeto ccPointCloud
     if not isinstance(point_cloud, pycc.ccPointCloud):
         raise RuntimeError("Selected entity should be a point cloud")
+#2-)
+#Algunas propiedades y metodos de los objetos ccPointCloud
 
     print('El nombre de la nube es:', point_cloud.getName())
     print("Los colores de cada punto son : ", point_cloud.colors()) #RGB?
@@ -40,7 +38,7 @@ def main():
     print("Valores del ScalarField por nombre: ", point_cloud.getScalarField(0).asArray()) #valores del scalar field 0
 
 
-
+#Campos ecalares
 
     #El número de campos escalares se refiere a:
     #    en ficheros .laz: ['Intensity', 'Return Number', 'Number Of Returns', 'EdgeOfFlightLine', 'Classification', 'Point Source ID', 'Gps Time']
@@ -51,7 +49,7 @@ def main():
     scalar_fields: list[str] = []
     for i in range(point_cloud.getNumberOfScalarFields()):
         scalar_fields.append(point_cloud.getScalarFieldName(i))
-    print("los nobres de los campos escalares son: ", scalar_fields)
+    print("los nombres de los campos escalares son: ", scalar_fields)
 
 #3-)
     #Congelar o descongelar la GUI
