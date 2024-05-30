@@ -45,6 +45,35 @@ def getCloud():
 
 
 
+#@numba.njit no compatible con pycc
+def makePyccPointCloudObject(cloud, scalar_fields, name='cloud'):
+    """
+    _summary_:
+        Permite convertir un array numpy a un objeto ccPointCloud
+    Args:
+        cloud (ndarray(x,y,z)): nube de puntos como array numpy
+        scalar_fields(list): nombre de los campos escalares
+        name(str, optional): nombre de la nube de puntos.
+    Returns:
+        point_cloud(ccPointCloud()): nube de puntos resultado de la unión
+    """
+    x = cloud[:,0]
+    y = cloud[:,1]
+    z = cloud[:,2]
+    point_cloud = pycc.ccPointCloud(x,y,z)
+    point_cloud.setName(name)
+    point_cloud.addScalarField("Zcoord", z)
+    point_cloud.setCurrentDisplayedScalarField(point_cloud.getScalarFieldIndexByName("Zcoord"))
+
+    #añadiendo los demas campos escalares
+    if cloud.shape[1]>3:
+        if len(scalar_fields)>0:
+            for idx, field_name in enumerate(scalar_fields):
+                point_cloud.addScalarField(field_name, cloud[:,idx+3])
+    return point_cloud
+
+
+
 #Obtención de grid (mallado)
 @numba.njit
 def makeGrid(cloud, cell_size):
@@ -130,7 +159,7 @@ def mergePointClouds(clouds, name_merge='merge_cloud'):
     _summary_:
         Union de nubes de puntos
     Args:
-        clouds (list): lista de nubes de puntos en formato ndarray(x, y, z)
+        clouds (list): lista de nubes de puntos como objetos pycc.ccPointCloud
         name_merge (str, optional): nombre de la nube de puntos resultado.
     Returns:
         merge_result(ccPointCloud()): nube de puntos resultado de la unión
@@ -311,17 +340,16 @@ def getTrackPoints(clouds):
 
 #Filtro (geométrico) de puntos de terreno natural con Cloth Simulation Filter (CSF)
 #@numba.njit no compatible con pycc
-def filterCSF(clouds, scalar_fields, params):
+def filterCSF(clouds, params):
     """
     _summary_:
         Filtrado geométrico de puntos de terreno natural con el algoritmo Cloth Simulation Filter
     Args:
         clouds (list): lista de nubes de puntos ndarray(x,y,z)
-        scalar_fields: lista con los nombres de los campos escalares de la nube de puntos
         params (list): lista de parametros [bSloopSmooth, class_threshold, cloth_resolution, rigidness, interations]
     Returns:
-        merged_ground_point_clouds(ccPointCloud): nube de puntos de terreno natural
-        merged_n_ground_point_clouds(ccPointCloud): nubes de puntos de objetos sobre el terreno natural
+        ground_point_clouds(list): lista nube de puntos (ndarray) de terreno natural
+        n_ground_point_clouds(list): lista de nubes de puntos (ndarray) de objetos sobre el terreno natural como
     """
     #algoritmo CSF
     csf = CSF.CSF()
@@ -345,52 +373,21 @@ def filterCSF(clouds, scalar_fields, params):
         idx_n_ground = CSF.VecInt()           # una lista para indicar el índice de puntos no terrestres después del cálculo
         csf.do_filtering(idx_ground, idx_n_ground)# filtrado
 
+        #Indices de puntos terreno y no terreno
         idx_ground_array = np.array(idx_ground).astype(int)
         idx_n_ground_array = np.array(idx_n_ground).astype(int)
 
         # extracción de puntos terreno
         if idx_ground_array.shape[0] > 0:
             ground_points = cloud[idx_ground_array]
-            x = ground_points[:,0]
-            y = ground_points[:,1]
-            z = ground_points[:,2]
-            ground_point_cloud = pycc.ccPointCloud(x,y,z)
-            ground_point_cloud.setName("Ground points")
-            ground_point_cloud.addScalarField("Zcoord", z)
-            ground_point_cloud.setCurrentDisplayedScalarField(ground_point_cloud.getScalarFieldIndexByName("Zcoord"))
-            ground_point_clouds.append(ground_point_cloud)
-
-            #añadiendo los demas campos escalares
-            if len(scalar_fields)>0:
-                for idx, field_name in enumerate(scalar_fields):
-                    ground_point_cloud.addScalarField(field_name, ground_points[:,idx+3])
+            ground_point_clouds.append(ground_points)
 
         # extraccion de puntos sobre el terreno
         if idx_n_ground_array.shape[0] > 0:
             n_ground_points = cloud[idx_n_ground_array]
-            x = n_ground_points[:,0]
-            y = n_ground_points[:,1]
-            z = n_ground_points[:,2]
-            n_ground_point_cloud = pycc.ccPointCloud(x,y,z)
-            n_ground_point_cloud.setName("Non Ground points")
-            n_ground_point_cloud.addScalarField("Zcoord", z)
-            n_ground_point_cloud.setCurrentDisplayedScalarField(n_ground_point_cloud.getScalarFieldIndexByName("Zcoord"))
-            n_ground_point_clouds.append(n_ground_point_cloud)
+            n_ground_point_clouds.append(n_ground_points)
 
-            #añadiendo los demas campos escalares
-            if len(scalar_fields)>0:
-                for idx, field_name in enumerate(scalar_fields):
-                    n_ground_point_cloud.addScalarField(field_name, n_ground_points[:,idx+3])
-
-    #union de nubes de puntos
-    #ground points
-    merged_ground_point_clouds = mergePointClouds(ground_point_clouds, name_merge='Ground points')
-    merged_ground_point_clouds.setCurrentDisplayedScalarField(merged_ground_point_clouds.getScalarFieldIndexByName("Zcoord"))
-    #n_ground points
-    merged_n_ground_point_clouds = mergePointClouds(n_ground_point_clouds, name_merge='Non ground points')
-    merged_n_ground_point_clouds.setCurrentDisplayedScalarField(merged_n_ground_point_clouds.getScalarFieldIndexByName("Zcoord"))
-
-    return merged_ground_point_clouds, merged_n_ground_point_clouds
+    return ground_point_clouds, n_ground_point_clouds
 
 
 
@@ -419,41 +416,42 @@ def espectralInfo(cloud):
             aux_dict[field_name] = cloud.getScalarField(idx).asArray()
 
     #recuperando color en el espacio RGB
-    aux_dict['Red'],aux_dict['Green'],aux_dict['Blue'], _ = cloud.colors().T
+    if cloud.colors() is not None:
+        aux_dict['Red'],aux_dict['Green'],aux_dict['Blue'], _ = cloud.colors().T
 
-    #============================Añadiendo indices espectrales============================
-    #negativo banda roja
-    aux_dict['Negative_R'] = 255-aux_dict['Red']
+        #============================Añadiendo indices espectrales============================
+        #negativo banda roja
+        aux_dict['Negative_R'] = 255-aux_dict['Red']
 
-    #Index Excess Green
-    aux_dict['ExG'] =(2*aux_dict['Green']-aux_dict['Red']-aux_dict['Blue'])
+        #Index Excess Green
+        aux_dict['ExG'] =(2*aux_dict['Green']-aux_dict['Red']-aux_dict['Blue'])
 
-    #Visible Normalized Difference Vegetation Index
-    aux_dict['vNDVI'] = 0.5268*aux_dict['Red']**-0.1294 * aux_dict['Green']**0.3389 * aux_dict['Blue']**-0.31118
+        #Visible Normalized Difference Vegetation Index
+        aux_dict['vNDVI'] = 0.5268*aux_dict['Red']**-0.1294 * aux_dict['Green']**0.3389 * aux_dict['Blue']**-0.31118
 
-    #brillo
-    #aux_dict['Brightness'] = aux_dict['Red'] + aux_dict['Green'] + aux_dict['Blue']
+        #brillo
+        #aux_dict['Brightness'] = aux_dict['Red'] + aux_dict['Green'] + aux_dict['Blue']
 
-    #Color Index of Vegetation
-    #aux_dict['CIVE'] = 0.441*aux_dict['Red'] - 0.881*aux_dict['Green'] + 0.385*aux_dict['Blue'] + 18.78745
+        #Color Index of Vegetation
+        #aux_dict['CIVE'] = 0.441*aux_dict['Red'] - 0.881*aux_dict['Green'] + 0.385*aux_dict['Blue'] + 18.78745
 
-    #Index Excess Green Minus Excess Red
-    #aux_dict['EXG'] =(2*aux_dict['Green']-aux_dict['Red']-aux_dict['Blue']) - (1.4*aux_dict['Red']-aux_dict['Green'])
+        #Index Excess Green Minus Excess Red
+        #aux_dict['EXG'] =(2*aux_dict['Green']-aux_dict['Red']-aux_dict['Blue']) - (1.4*aux_dict['Red']-aux_dict['Green'])
 
-    #Green Leaf Index
-    #numerador = 2*aux_dict['Green'] - aux_dict['Red'] - aux_dict['Blue']
-    #denominador = 2*aux_dict['Green'] + aux_dict['Red'] + aux_dict['Blue']
-    #aux_dict['GLI'] = np.where(denominador != 0, numerador / denominador, np.nan)
+        #Green Leaf Index
+        #numerador = 2*aux_dict['Green'] - aux_dict['Red'] - aux_dict['Blue']
+        #denominador = 2*aux_dict['Green'] + aux_dict['Red'] + aux_dict['Blue']
+        #aux_dict['GLI'] = np.where(denominador != 0, numerador / denominador, np.nan)
 
-    #Soil Adjusted Vegetation Index
-    #numerador = 1.5*(aux_dict['Green']-aux_dict['Red'])
-    #denominador = aux_dict['Green']+aux_dict['Red']+0.5
-    #aux_dict['SAVI'] = np.where(denominador != 0, numerador / denominador, np.nan)
+        #Soil Adjusted Vegetation Index
+        #numerador = 1.5*(aux_dict['Green']-aux_dict['Red'])
+        #denominador = aux_dict['Green']+aux_dict['Red']+0.5
+        #aux_dict['SAVI'] = np.where(denominador != 0, numerador / denominador, np.nan)
 
-    #Visual Atmospheric Resistance Index
-    #numerador = aux_dict['Green']-aux_dict['Red']
-    #denominador = aux_dict['Green']+aux_dict['Red']-aux_dict['Blue']
-    #aux_dict['VARI'] = np.where(denominador != 0, numerador / denominador, np.nan)
+        #Visual Atmospheric Resistance Index
+        #numerador = aux_dict['Green']-aux_dict['Red']
+        #denominador = aux_dict['Green']+aux_dict['Red']-aux_dict['Blue']
+        #aux_dict['VARI'] = np.where(denominador != 0, numerador / denominador, np.nan)
 
     #añadiendo todo al ndarray
     for key, values in aux_dict.items():
@@ -462,4 +460,8 @@ def espectralInfo(cloud):
     return xyz, aux_dict.keys()
 
 
+def espectralFilter():
+    pass
 
+def interpolateContours(cloud):
+    pass
