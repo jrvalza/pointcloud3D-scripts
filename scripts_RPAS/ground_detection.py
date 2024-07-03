@@ -3,26 +3,29 @@
 #=============================================================================================
 """
 Objetivo:
-        filtrar los puntos que son de terreno (ground points) para generar curvas de nivel
+        Generar una superficie de comparación para filtrar puntos de terreno (ground points) en nubes de puntos
+        obtenidas mediante técnicas de fotogrametría aérea con imágenes capturadas con RPAS
 
 Proceso:
         1-)Cargar la nube de puntos seleccionada en CloudCompare
 
-        2-)Reducción de puntos al 50% de forma aleatoria, para hacer más agil el procesamiento de datos
+        2-)Remuestreo de la nube de puntos a 1 punto cada 10cm en las 3 dimensiones
 
-        3-)Reducción de ruido con el filtro 'filter_noise' de cloudcompare
+        3-)Reducción de puntos al 50% de la nube remuestreada
 
-        4-)Obtención de información espectral a partir de los campos escalares RGB
+        4-)Conversión de la nube de puntos a ndarray de numpy de la forma (x,y,z,globalScalarFields)
 
-        5-)Segmentación de la nube de puntos por celdas de paso 50m
+        5-)Filtro (GEOMETRICO) de puntos terreno con el algoritmo Cloth Simulation Filter (CSF) en celdas de 50m
 
-        6-)Filtrado de puntos de terreno natural con el algoritmo Cloth Simulation Filter (filtrado geométrico)
+        6-)Cálculo de índices espectrales para cada punto con los campos escalares RGB
 
-        7-)Filtrado espectral empleando los indices ExG y el negativo del campo escalar rojo
+        7-)Cálculo de características geométricas basadas en el vecindario de cada punto (15 vecinos más cercanos)
 
-        8-)Interpolación de curvas de nivel
+        8-)Clasificación no supervisada con base en características espectrales y características geométricas (algoritmo GMM)
 
-        9-)Carga de nubes de puntos a CloudCompare
+        9-)Proceso de creación de malla de comparación
+
+        10-)Carga de datos a CloudCompare
 
 Resultado:
 """
@@ -33,6 +36,7 @@ import sys
 
 current_dir = os.path.dirname(os.path.abspath("__file__"))
 parent_dir = os.path.abspath(os.path.join(current_dir, os.pardir))
+#parent_dir="D:\LimpiezaNubes"
 if parent_dir not in sys.path:
     sys.path.append(parent_dir)
 
@@ -41,129 +45,179 @@ import pycc
 import cccorelib
 
 #otros
+import time
 import numpy as np
+import dendromatics as dm
+from scipy.spatial import Delaunay
+
 
 #Importación de funciones propias
 from utils.utilities import getCloud, getCellPointCloud, mergePointClouds, makePyccPointCloudObject
-from utils.utilities import filterCSF, espectralInfo
-
-
-
-
+from utils.utilities import filterCSF, getCloudAsArray, getSpectralInfo, getGeometricalInfo, GMM_clustering
 
 
 #Aqui inicia la ejecución del código
-if __name__=="__main__":
+if __name__ == "__main__":
 
-    print("Inicio de ejecución")
+    global_start = time.time()
+    print('Inicio del proceso de obtención de puntos terreno')
 
-#1-)cargamos los datos desde CloudCompare
+
+#1-)
+    #============================================================================================
+    #===========================carga de los datos desde CloudCompare============================
+    #============================================================================================
     cc, point_cloud, _ = getCloud()
 
-#2-)reducción de puntos al 50%
-    reduccion = point_cloud.size()//2
-    subsample = cccorelib.CloudSamplingTools.subsampleCloudRandomly(cloud=point_cloud, newNumberOfPoints=reduccion)
-    random_subsample_cloud = point_cloud.partialClone(subsample)
-    #random_subsample.setName('subsample 50%')
-    #cc.addToDB(random_subsample)
+
+#2-)
+    #============================================================================================
+    #==========Remuestreo de la nube de puntos a 1 punto cada 10cm en las 3 dimensiones==========
+    #============================================================================================
+    distance = 0.1
+    ref_subsample = cccorelib.CloudSamplingTools.resampleCloudSpatially(cloud=point_cloud,
+                                                                        minDistance= distance,
+                                                                        modParams=cccorelib.CloudSamplingTools.SFModulationParams(False),
+                                                                        progressCb=pycc.ccProgressDialog().start())
+    spatial_subsample_cloud = point_cloud.partialClone(ref_subsample)
+    #spatial_subsample_cloud.setName('spatially subsample 10cm')
+    #cc.addToDB(spatial_subsample_cloud)
+    del point_cloud
 
 
-#3-)Eliminación de ruido
-    #refcloud_2 = cccorelib.CloudSamplingTools.sorFilter(cloud=random_subsample, knn=6, nSigma=1.0)
-    noisefilter = cccorelib.CloudSamplingTools.noiseFilter(cloud=random_subsample_cloud,
-                                                          kernelRadius=0.1,
-                                                          nSigma=1.0,
-                                                          removeIsolatedPoints = True,
-                                                          useKnn = False,
-                                                          useAbsoluteError=False,
-                                                          )
-    denoised_cloud = random_subsample_cloud.partialClone(noisefilter)
-    #denoised_cloud.setName('filtro de ruido')
-    #cc.addToDB(denoised_cloud)
+#3-)
+    #============================================================================================
+    #=====================Reducción de puntos al 50% de la nube remuestreada=====================
+    #============================================================================================
+    percent = 0.5
+    reduccion = int(np.ceil(spatial_subsample_cloud.size()*percent))
+    ref_subsample = cccorelib.CloudSamplingTools.subsampleCloudRandomly(cloud=spatial_subsample_cloud,
+                                                                        newNumberOfPoints=reduccion,
+                                                                        progressCb=pycc.ccProgressDialog().start())
+    random_subsample_cloud = spatial_subsample_cloud.partialClone(ref_subsample)
+    #random_subsample_cloud.setName('random subsample 50%')
+    #cc.addToDB(random_subsample_cloud)
+    del spatial_subsample_cloud
 
 
-#4-)Extrayendo información extra de la nube de puntos y conversion a ndarray numpy
-    xyz, scalar_fields = espectralInfo(denoised_cloud)
 
-#5-)segmentación de la nube de puntos por celdas
+#4-)
+    #============================================================================================
+    #=======Conversión de la nube de puntos a ndarray de numpy (x,y,z,globalScalarFields)========
+    #============================================================================================
+    start = time.time()
+    cloudAsArray, globalScalarFieldsNames = getCloudAsArray(random_subsample_cloud)
+    stop = time.time()
+    elapsed_time = (stop-start)/60
+    print(f'Tiempo transcurrido para conversión de nube de puntos a ndarray de numpy: {elapsed_time:.2f} min')
+    del random_subsample_cloud
+
+
+
+#5-)
+    #============================================================================================
+    #===Filtrado geométrico de puntos terreno -Cloth Simulation Filter (CSF)- en celdas de 50m===
+    #============================================================================================
+    start = time.time()
     cell_size = 50
-    cells, clouds = getCellPointCloud(xyz, cell_size)
+    _, cellPointCloud = getCellPointCloud(cloudAsArray, cell_size)
+    del cloudAsArray
 
-    print("segmentacion hecha")
-
-#6-)filtro (GEOMETRICO) de puntos terreno con Cloth Simulation Filter (CSF)
-    #parametros del algoritmo
-    smooth = True    # manejar pendientes pronunciadas después de la simulación
-    threshold = 0.2  # umbral de clasificación puntos terreno y no terreno
-    resolution = 1 # resolución de la tela
-    rigidness = 2    # 1)montaña y vegetacion densa, 2)escenas complejas, 3)terrenos planos con edificios altos
-    interations = 500# numero de iteraciones
+    #parametros del algoritmo CSF
+    smooth = True     # manejar pendientes pronunciadas después de la simulación
+    threshold = 0.5   # umbral de clasificación puntos terreno y no terreno
+    resolution = 0.5  # resolución de la tela
+    rigidness = 2     # 1)montaña y vegetación densa, 2)escenas complejas, 3)terrenos planos con edificios altos
+    interations = 500 # número de iteraciones
     params = [smooth, threshold, resolution, rigidness, interations]
-    ground_csf, n_ground_csf = filterCSF(clouds, params)
+    ground_csf, _ = filterCSF(cellPointCloud, params)
 
-    print("filtrado geométrico hecho")
-
-#7-)filtro (ESPECTRAL) basado en los indices Negative_R y ExG
-    #umbrales
-    umbral_negative_R = 153
-    umbral_ExG = 25
-    #recuperamos la posición de cada indice dentro del array de la nube de puntos
-    if 'Negative_R' in scalar_fields and 'ExG' in scalar_fields:
-        idx1 = list(scalar_fields).index('ExG')+3
-        idx2 = list(scalar_fields).index('Negative_R')+3
-
-        ground_espectral = []
-        for cloud in ground_csf:
-            #filtro 1: todos los puntos con un valor en el indice ExG menor o igual que 25 son de terreno
-            #filtro 2: todos los puntos con un valor en el indice Negative_R menor o igual que 255*0.6 = 153 son de terreno
-            mask_ground = np.logical_or(cloud[:,idx1] <= umbral_ExG, cloud[:,idx2] <= umbral_negative_R)
-            mask_n_ground = np.logical_not(mask_ground)
-
-            #Extraemos los puntos filtrados y los almacenamos en una nueva lista
-            ground_points = cloud[mask_ground]
-            ground_espectral.append(ground_points)
-
-            #Extraemos los puntos que no se han filtrado y los añadimos a la lista n_ground_csf (elementos sobre el terreno)
-            n_ground_points = cloud[mask_n_ground]
-            n_ground_csf.append(n_ground_points)
+    stop = time.time()
+    elapsed_time = (stop-start)/60
+    print(f'Tiempo transcurrido en filtrado geométrico (CSF): {elapsed_time:.2f} min')
+    del cellPointCloud
 
 
-    print("filtrado espectral hecho")
-#8-) obtención de curvas de nivel
+
+#6-)
+    #============================================================================================
+    #===================Cálculo de índices espectrales con campos escalares RGB==================
+    #============================================================================================
+    start = time.time()
+    cloud_espectralInfo, globalScalarFieldsNames = getSpectralInfo(cloud=ground_csf, scalarfields=globalScalarFieldsNames)
+    stop = time.time()
+    elapsed_time = (stop-start)/60
+    print(f'Tiempo transcurrido para calcular características espectrales: {elapsed_time:.2f} min')
+    del ground_csf
 
 
-#9-)Carga de nubes de puntos a CloudCompare
-    cc_ground_clouds = [makePyccPointCloudObject(cloud, scalar_fields, "Ground points") for cloud in ground_espectral]
-    cc_n_ground_clouds = [makePyccPointCloudObject(cloud, scalar_fields, "Non Ground points") for cloud in n_ground_csf]
 
-    #union de nubes de puntos
-    #ground points
-    merged_ground_points= mergePointClouds(cc_ground_clouds, name_merge='Ground points')
-    merged_ground_points.setCurrentDisplayedScalarField(merged_ground_points.getScalarFieldIndexByName("Zcoord"))
+#7-)
+    #============================================================================================
+    #========Cálculo de características geométricas basadas en el vecindario de cada punto=======
+    #============================================================================================
+    start = time.time()
+    n=15 #15 vecinos más cercanos
+    cloud_geometricalInfo, globalScalarFieldsNames = getGeometricalInfo(cloud=cloud_espectralInfo, globalScalarfields=globalScalarFieldsNames, n=n)
+    stop = time.time()
+    elapsed_time = (stop-start)/60
+    print(f'Tiempo transcurrido para calcular características geométricas: {elapsed_time:.2f} min')
+    del cloud_espectralInfo
 
-    #no ground points
-    merged_n_ground_points= mergePointClouds(cc_n_ground_clouds, name_merge='Non Ground points')
-    merged_n_ground_points.setCurrentDisplayedScalarField(merged_n_ground_points.getScalarFieldIndexByName("Zcoord"))
 
-    #resultado a cloudcompare
-    cc.addToDB(merged_ground_points)
-    cc.addToDB(merged_n_ground_points)
+
+#8-)
+    #============================================================================================
+    #==============Clasificación no supervisada (algoritmo Gaussian Mixture Model)===============
+    #============================================================================================
+    start = time.time()
+    cell_size = 15 #ventana de análisis
+    cloud_ground_gmm, globalScalarFieldsNames = GMM_clustering(cloud_geometricalInfo, globalScalarFieldsNames, cell_size)
+    stop = time.time()
+    elapsed_time = (stop-start)/60
+    print(f'Tiempo transcurrido en el proceso de clustering: {elapsed_time:.2f} min')
+    del cloud_geometricalInfo
+
+
+
+#9-)
+    #============================================================================================
+    #========================Proceso de creación de malla de comparación=========================
+    #============================================================================================
+    start = time.time()
+
+    #triangulación de Delaunay e índices de los triángulos
+    indices = Delaunay(cloud_ground_gmm[:,:2]).simplices
+
+    # creación de malla
+    pc = makePyccPointCloudObject(cloud_ground_gmm, globalScalarFieldsNames, "ground_points")
+    mesh = pycc.ccMesh(pc)
+    for (i1, i2, i3) in indices:
+        mesh.addTriangle(i1, i2, i3)
+    mesh.setName("mesh_ground_points")
+
+    stop = time.time()
+    elapsed_time = (stop-start)/60
+    print(f'Tiempo transcurrido en el proceso de generación de malla: {elapsed_time:.2f} min')
+
+
+
+#10-)
+    #============================================================================================
+    #===============================Carga de datos a CloudCompare================================
+    #============================================================================================
+    ground_cloud= mergePointClouds([pc], name_merge='ground_points')
+    ground_cloud.setCurrentDisplayedScalarField(ground_cloud.getScalarFieldIndexByName("Zcoord"))
+
+    cc.addToDB(ground_cloud)
+    cc.addToDB(mesh)
+
+    global_end = time.time()
+    elapsed_time = (global_end- global_start)/60
+    print(f'Tiempo transcurrido durante todo el proceso: {elapsed_time:.2f} min')
+
+    #actualizar la GUI de CloudCompare
     cc.updateUI()
 
-    #====================================================
-    #Para visualizar las celdas en CloudCompare
-    #====================================================
-    grid = pycc.ccPointCloud()
-    for cell in cells:
-        for point in cell:
-            grid.addPoint(cccorelib.CCVector3(point[0], point[1], 0))
-    grid.setName("Grid")
-    cc.addToDB(grid)
-    #====================================================
-    #====================================================
-
-    del cc, point_cloud, random_subsample_cloud, denoised_cloud, xyz, clouds, ground_csf, n_ground_csf, ground_espectral
-
-    print("PROCESO FINALIZADO")
 
 
